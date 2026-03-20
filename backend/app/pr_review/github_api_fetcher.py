@@ -3,9 +3,9 @@ Fetch PR metadata and unified diff via GitHub REST API.
 
 Uses the same HTTP resources as pr_agent's GithubProvider (PyGithub):
   - GET /repos/{owner}/{repo}/pulls/{pull_number}  (JSON for title, body, base/head)
-  - GET /repos/{owner}/{repo}/pulls/{pull_number}  Accept: application/vnd.github.diff
-  - GET /repos/{owner}/{repo}/pulls/{pull_number}/files  (paginated file list + per-file patches)
+  - GET /repos/{owner}/{repo}/pulls/{pull_number}/files  (paginated; each file has "patch" — we concatenate for diff)
   - GET /repos/{owner}/{repo}/compare/{base}...{head}  for merge-base (optional)
+  (No separate Accept: application/vnd.github.diff — it can return 406; we build diff from /files patches.)
 
 No dependency on pr_agent package (avoids config.toml / starlette_context).
 """
@@ -32,16 +32,6 @@ DEFAULT_MAX_FILES_LIST = 200
 def _headers(token: str | None) -> dict[str, str]:
     h = {
         "Accept": "application/vnd.github+json",
-        "X-GitHub-Api-Version": GITHUB_API_VERSION,
-    }
-    if token:
-        h["Authorization"] = f"Bearer {token}"
-    return h
-
-
-def _diff_headers(token: str | None) -> dict[str, str]:
-    h = {
-        "Accept": "application/vnd.github.diff",
         "X-GitHub-Api-Version": GITHUB_API_VERSION,
     }
     if token:
@@ -85,17 +75,9 @@ async def fetch_github_pr(parsed: ParsedGitHubPR) -> PrSnapshot:
             except Exception as e:
                 logger.debug("merge_base fetch skipped: %s", e)
 
-        # Unified diff (same as pr_agent underlying GET pull with diff accept)
-        dr = await client.get(pull_path, headers=_diff_headers(token))
-        dr.raise_for_status()
-        diff_text = dr.text or ""
-        diff_truncated = False
-        if len(diff_text) > max_diff:
-            diff_text = diff_text[:max_diff] + "\n\n[... diff truncated by PR_REVIEW_MAX_DIFF_CHARS ...]\n"
-            diff_truncated = True
-
-        # File list (paginated) — mirrors pr.get_files()
+        # File list (paginated) + build unified diff from each file's "patch"
         files_parts: list[str] = []
+        diff_chunks: list[str] = []
         page = 1
         per_page = 100
         total = 0
@@ -117,6 +99,8 @@ async def fetch_github_pr(parsed: ParsedGitHubPR) -> PrSnapshot:
                 ad = f.get("additions")
                 dl = f.get("deletions")
                 patch = f.get("patch") or ""
+                if patch:
+                    diff_chunks.append(f"diff --git a/{fn} b/{fn}\n{patch}")
                 patch_preview = (patch[:800] + "…") if len(patch) > 800 else patch
                 files_parts.append(
                     f"- **{fn}** ({st}) +{ad}/-{dl}\n```diff\n{patch_preview}\n```\n"
@@ -130,6 +114,12 @@ async def fetch_github_pr(parsed: ParsedGitHubPR) -> PrSnapshot:
 
         if total >= max_files:
             files_parts.append(f"\n_(Listed first {max_files} files; PR may have more.)_\n")
+
+        diff_text = "\n".join(diff_chunks)
+        diff_truncated = False
+        if len(diff_text) > max_diff:
+            diff_text = diff_text[:max_diff] + "\n\n[... diff truncated by PR_REVIEW_MAX_DIFF_CHARS ...]\n"
+            diff_truncated = True
 
     return PrSnapshot(
         pr_url=parsed.canonical_url,
