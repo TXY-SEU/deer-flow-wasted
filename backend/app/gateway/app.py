@@ -12,6 +12,7 @@ from app.gateway.routers import (
     mcp,
     memory,
     models,
+    pr_review,
     skills,
     suggestions,
     uploads,
@@ -143,6 +144,10 @@ This gateway provides custom endpoints for models, MCP configuration, skills, an
                 "name": "health",
                 "description": "Health check and system status endpoints",
             },
+            {
+                "name": "pr-review",
+                "description": "GitHub PR diff fetch and LLM-generated test suggestions (no sandbox)",
+            },
         ],
     )
 
@@ -175,6 +180,9 @@ This gateway provides custom endpoints for models, MCP configuration, skills, an
 
     # Channels API is mounted at /api/channels
     app.include_router(channels.router)
+
+    # PR review: POST /api/pr-review/analyze
+    app.include_router(pr_review.router)
 
     @app.get("/health", tags=["health"])
     async def health_check() -> dict:
